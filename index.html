@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>Rekonsiliasi Sheet Pembayaran vs Multi-PDF Rekening Koran</title>
+  <title>Verifikasi Sheet Pembayaran vs Multi-PDF Rekening Koran</title>
   
   <!-- PDF.js & SheetJS CDN -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -293,6 +293,7 @@
       padding: 9px 12px;
       border-bottom: 1px solid #E2E8F0;
       vertical-align: top;
+      white-space: nowrap;
     }
 
     tbody tr:hover {
@@ -302,7 +303,6 @@
     .num-col {
       text-align: right;
       font-variant-numeric: tabular-nums;
-      white-space: nowrap;
       font-weight: 600;
     }
 
@@ -363,8 +363,8 @@
         <h2>1. Upload Data Excel Utama (Sheet: pembayaran)</h2>
         <label class="file-drop" for="excelInput">
           <div>Klik untuk memilih file <strong>Excel (.xlsx / .xls)</strong></div>
-          <div style="font-size: 0.8rem; color: #64748B; margin-top: 4px;">Baris sheet <strong>pembayaran</strong> akan dipertahankan & ditambah kolom hasil</div>
-          <input type="file" id="excelInput" accept=".xlsx,.xls,.csv" />
+          <div style="font-size: 0.8rem; color: #64748B; margin-top: 4px;">Struktur & seluruh sheet asli dipertahankan, ditambah 2 kolom hasil</div>
+          <input type="file" id="excelInput" accept=".xlsx,.xls" />
           <div class="file-info" id="excelFileName">Belum ada file Excel dipilih</div>
         </label>
       </div>
@@ -436,7 +436,7 @@
         <div class="stat-value" id="statRound">0</div>
       </div>
       <div class="stat-box unmatched">
-        <div class="stat-label">Tidak Ditemukan di PDF</div>
+        <div class="stat-label">Tidak Sesuai</div>
         <div class="stat-value" id="statNone">0</div>
       </div>
     </div>
@@ -448,7 +448,7 @@
         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
           <select id="filterStatus">
             <option value="ALL">Semua Baris Excel</option>
-            <option value="MATCHED">Hanya yang Sesuai PDF</option>
+            <option value="MATCHED">Hanya yang Sesuai</option>
             <option value="EXACT">Hanya Exact (Selisih 0)</option>
             <option value="ROUND">Hanya Pembulatan (1 - 2.000)</option>
             <option value="NONE">Hanya Tidak Sesuai</option>
@@ -479,12 +479,13 @@
 
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
-    let pdfTransactions = []; // Daftar kandidat transaksi yang diekstrak dari semua PDF
-    let uploadedPdfNames = [];
-    let workbook = null;
+    let pdfTransactions = [];
+    let uploadedExcelFileName = 'Hasil_Verifikasi.xlsx';
+    let originalWorkbook = null;
+    let rawSheetMatrix = []; // Array of arrays (baris 0 = header asli Excel)
+    let headerRowIndex = 0;
     let excelHeaders = [];
-    let excelSheetData = [];
-    let finalExcelRows = [];
+    let finalPreviewRows = [];
 
     const pdfInput = document.getElementById('pdfInput');
     const excelInput = document.getElementById('excelInput');
@@ -523,20 +524,57 @@
       return new Intl.NumberFormat('id-ID').format(num);
     }
 
+    // Deteksi informasi rekening dari teks PDF (Bank + No Rekening + Nama File)
+    function detectAccountLabel(allPageTexts, fileName) {
+      const combinedTopText = allPageTexts.slice(0, 35).join(' ');
+
+      // Deteksi nama bank
+      let bankName = '';
+      if (/\bBCA\b|BANK CENTRAL ASIA/i.test(combinedTopText)) bankName = 'BCA';
+      else if (/\bBRI\b|BANK RAKYAT INDONESIA/i.test(combinedTopText)) bankName = 'BRI';
+      else if (/\bMANDIRI\b/i.test(combinedTopText)) bankName = 'Mandiri';
+      else if (/\bBNI\b|BANK NEGARA INDONESIA/i.test(combinedTopText)) bankName = 'BNI';
+      else if (/\bBSI\b|BANK SYARIAH INDONESIA/i.test(combinedTopText)) bankName = 'BSI';
+      else if (/\bCIMB\b/i.test(combinedTopText)) bankName = 'CIMB Niaga';
+      else if (/\bPERMATA\b/i.test(combinedTopText)) bankName = 'Permata';
+      else if (/\bDANAMON\b/i.test(combinedTopText)) bankName = 'Danamon';
+      else if (/\bBTN\b/i.test(combinedTopText)) bankName = 'BTN';
+
+      // Deteksi nomor rekening (10 - 16 digit) di sekitar kata Rekening / Account / No. Rek
+      let accNum = '';
+      const rekMatch = combinedTopText.match(/(?:NO\.?\s*REK(?:ENING)?|ACCOUNT\s*(?:NO|NUMBER)?|REKENING)\s*[:\-]?\s*([\d\-]{8,20})/i);
+      if (rekMatch && rekMatch[1]) {
+        accNum = rekMatch[1].replace(/\-/g, '');
+      } else {
+        // Fallback cari angka 10-16 digit di bagian atas halaman pertama
+        const digitsMatch = combinedTopText.match(/\b\d{10,16}\b/);
+        if (digitsMatch) {
+          accNum = digitsMatch[0];
+        }
+      }
+
+      const cleanFileName = fileName.replace(/\.pdf$/i, '');
+      if (bankName && accNum) return `${bankName} - ${accNum} (${cleanFileName})`;
+      if (accNum) return `Rek. ${accNum} (${cleanFileName})`;
+      if (bankName) return `${bankName} (${cleanFileName})`;
+      return cleanFileName;
+    }
+
     // 1. Handle Upload Excel (Data Utama)
     excelInput.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
 
+      uploadedExcelFileName = file.name;
       document.getElementById('excelFileName').textContent = file.name;
       statusLog.textContent = 'Membaca file Excel...';
 
       try {
         const data = await file.arrayBuffer();
-        workbook = XLSX.read(data, { type: 'array' });
+        originalWorkbook = XLSX.read(data, { type: 'array', cellDates: true });
 
         sheetSelect.innerHTML = '';
-        workbook.SheetNames.forEach(name => {
+        originalWorkbook.SheetNames.forEach(name => {
           const opt = document.createElement('option');
           opt.value = name;
           opt.textContent = name;
@@ -544,9 +582,9 @@
         });
         sheetSelect.disabled = false;
 
-        const targetSheet = workbook.SheetNames.find(
+        const targetSheet = originalWorkbook.SheetNames.find(
           s => s.trim().toLowerCase() === 'pembayaran'
-        ) || workbook.SheetNames[0];
+        ) || originalWorkbook.SheetNames[0];
 
         sheetSelect.value = targetSheet;
         loadSelectedSheet(targetSheet);
@@ -563,27 +601,38 @@
     });
 
     function loadSelectedSheet(sheetName) {
-      if (!workbook || !sheetName) return;
-      const ws = workbook.Sheets[sheetName];
-      excelSheetData = XLSX.utils.sheet_to_json(ws, { defval: '' });
+      if (!originalWorkbook || !sheetName) return;
+      const ws = originalWorkbook.Sheets[sheetName];
+      rawSheetMatrix = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
 
       nominalColSelect.innerHTML = '';
-      if (excelSheetData.length > 0) {
-        excelHeaders = Object.keys(excelSheetData[0]);
-        excelHeaders.forEach(h => {
+      if (rawSheetMatrix.length > 0) {
+        // Cari baris header (baris pertama yang tidak kosong)
+        headerRowIndex = rawSheetMatrix.findIndex(r => r.some(cell => String(cell).trim() !== ''));
+        if (headerRowIndex === -1) headerRowIndex = 0;
+
+        excelHeaders = rawSheetMatrix[headerRowIndex].map((h, idx) =>
+          String(h).trim() !== '' ? String(h).trim() : `Kolom_${idx + 1}`
+        );
+
+        excelHeaders.forEach((h, idx) => {
           const opt = document.createElement('option');
-          opt.value = h;
+          opt.value = idx;
           opt.textContent = h;
           nominalColSelect.appendChild(opt);
         });
 
-        const preferred = excelHeaders.find(h =>
+        // Otomatis deteksi kolom nominal pembayaran
+        let preferredIdx = excelHeaders.findIndex(h =>
           /(nominal|jumlah|bayar|pembayaran|total|amount|nilai|tagihan|setoran)/i.test(h)
-        ) || excelHeaders[0];
+        );
+        if (preferredIdx === -1) preferredIdx = 0;
 
-        nominalColSelect.value = preferred;
+        nominalColSelect.value = preferredIdx;
         nominalColSelect.disabled = false;
-        statusLog.textContent = `Sheet "${sheetName}" dimuat (${excelSheetData.length} baris). Kolom nominal aktif: "${preferred}".`;
+
+        const dataRowCount = Math.max(0, rawSheetMatrix.length - headerRowIndex - 1);
+        statusLog.textContent = `Sheet "${sheetName}" dimuat (${dataRowCount} baris data). Kolom nominal aktif: "${excelHeaders[preferredIdx]}".`;
       } else {
         excelHeaders = [];
         nominalColSelect.disabled = true;
@@ -591,19 +640,17 @@
       }
     }
 
-    // 2. Handle Upload Multi-PDF (Data Pembanding)
+    // 2. Handle Upload Multi-PDF
     pdfInput.addEventListener('change', async (e) => {
       const files = Array.from(e.target.files);
       if (files.length === 0) return;
 
       pdfTransactions = [];
-      uploadedPdfNames = [];
       const tagsContainer = document.getElementById('pdfFileTags');
       tagsContainer.innerHTML = '';
 
       document.getElementById('pdfFileName').textContent = `${files.length} file PDF dipilih`;
       files.forEach(f => {
-        uploadedPdfNames.push(f.name);
         const tag = document.createElement('span');
         tag.className = 'file-tag';
         tag.textContent = f.name;
@@ -620,6 +667,8 @@
           const arrayBuffer = await file.arrayBuffer();
           const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
           totalPagesRead += pdf.numPages;
+
+          const fileLines = [];
 
           for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
             const page = await pdf.getPage(pageNum);
@@ -645,34 +694,39 @@
             for (const line of linesMap) {
               line.items.sort((a, b) => a.x - b.x);
               const fullText = line.items.map(i => i.text).join(' ');
-
-              const tokens = fullText.split(/\s+/);
-              const amounts = [];
-
-              for (const tok of tokens) {
-                if (/^\d{1,2}[\/\-]\d{1,2}([\/\-]\d{2,4})?$/.test(tok)) continue;
-                if (/^\d{11,}$/.test(tok)) continue;
-
-                const parsed = parseIndonesianNumber(tok);
-                if (parsed !== null && parsed >= 100 && parsed < 100000000000) {
-                  amounts.push(parsed);
-                }
-              }
-
-              // Pada rekening koran, angka paling kanan umumnya adalah Saldo.
-              // Jika dalam 1 baris ada >1 angka, angka sebelum terakhir adalah Mutasi (lebih diprioritaskan).
-              amounts.forEach((amt, idx) => {
-                const isLikelyBalance = (amounts.length > 1 && idx === amounts.length - 1);
-                pdfTransactions.push({
-                  fileName: file.name,
-                  page: pageNum,
-                  rawText: fullText,
-                  amount: amt,
-                  isLikelyBalance,
-                  used: false
-                });
-              });
+              fileLines.push({ page: pageNum, text: fullText });
             }
+          }
+
+          // Deteksi nama bank & nomor rekening dari isi PDF ini
+          const accountLabel = detectAccountLabel(fileLines.map(l => l.text), file.name);
+
+          for (const lineObj of fileLines) {
+            const tokens = lineObj.text.split(/\s+/);
+            const amounts = [];
+
+            for (const tok of tokens) {
+              if (/^\d{1,2}[\/\-]\d{1,2}([\/\-]\d{2,4})?$/.test(tok)) continue;
+              if (/^\d{11,}$/.test(tok)) continue;
+
+              const parsed = parseIndonesianNumber(tok);
+              if (parsed !== null && parsed >= 100 && parsed < 100000000000) {
+                amounts.push(parsed);
+              }
+            }
+
+            amounts.forEach((amt, idx) => {
+              const isLikelyBalance = (amounts.length > 1 && idx === amounts.length - 1);
+              pdfTransactions.push({
+                fileName: file.name,
+                accountLabel,
+                page: lineObj.page,
+                rawText: lineObj.text,
+                amount: amt,
+                isLikelyBalance,
+                used: false
+              });
+            });
           }
         }
 
@@ -685,31 +739,36 @@
     });
 
     function checkReadyState() {
-      btnProcess.disabled = !(pdfTransactions.length > 0 && excelSheetData.length > 0);
+      const hasExcelData = rawSheetMatrix.length > headerRowIndex + 1;
+      btnProcess.disabled = !(pdfTransactions.length > 0 && hasExcelData);
     }
 
-    // 3. Proses Pencocokan: Sheet Pembayaran (Excel) disamakan dengan PDF
+    // 3. Proses Pencocokan Data
     btnProcess.addEventListener('click', () => {
-      const colName = nominalColSelect.value;
+      const colIdx = parseInt(nominalColSelect.value, 10);
       const tolerance = parseInt(document.getElementById('toleranceInput').value, 10) || 0;
       const mode = document.getElementById('matchMode').value;
 
-      // Reset status terpakai pada kandidat PDF setiap kali proses ulang
       pdfTransactions.forEach(t => t.used = false);
 
       let countExact = 0;
       let countRound = 0;
       let countNone = 0;
 
-      finalExcelRows = excelSheetData.map((row, index) => {
-        const rawVal = row[colName];
+      finalPreviewRows = [];
+
+      for (let r = headerRowIndex + 1; r < rawSheetMatrix.length; r++) {
+        const rowCells = rawSheetMatrix[r];
+        // Lewati baris yang benar-benar kosong seluruhnya
+        if (!rowCells || rowCells.every(c => String(c).trim() === '')) continue;
+
+        const rawVal = rowCells[colIdx];
         const excelAmount = parseIndonesianNumber(rawVal);
 
         let bestPdfMatch = null;
         let smallestDiff = Infinity;
 
         if (excelAmount !== null && excelAmount > 0) {
-          // Prioritaskan nominal mutasi (bukan saldo) terlebih dahulu
           const orderedPool = [
             ...pdfTransactions.filter(t => !t.isLikelyBalance),
             ...pdfTransactions.filter(t => t.isLikelyBalance)
@@ -722,27 +781,21 @@
             if (diff <= tolerance && diff < smallestDiff) {
               smallestDiff = diff;
               bestPdfMatch = pdfItem;
-              if (diff === 0) break; // Exact match ketemu
+              if (diff === 0) break;
             }
           }
         }
 
         let statusType = 'NONE';
         let statusSesuai = 'Tidak Sesuai';
-        let samaDenganPdf = '';
-        let selisihRp = '';
-        let sumberPdf = '';
-        let ketPdf = '';
+        let rekeningApa = '-';
 
         if (bestPdfMatch) {
           if (mode === 'one_to_one') {
             bestPdfMatch.used = true;
           }
 
-          samaDenganPdf = bestPdfMatch.amount;
-          selisihRp = smallestDiff;
-          sumberPdf = `${bestPdfMatch.fileName} (Hal ${bestPdfMatch.page})`;
-          ketPdf = bestPdfMatch.rawText;
+          rekeningApa = bestPdfMatch.accountLabel;
 
           if (smallestDiff === 0) {
             statusType = 'EXACT';
@@ -757,68 +810,69 @@
           countNone++;
         }
 
-        return {
-          no: index + 1,
-          originalRow: row,
+        finalPreviewRows.push({
+          matrixRowIndex: r,
+          cells: rowCells,
           excelNominalParsed: excelAmount,
           statusType,
           statusSesuai,
-          samaDenganPdf,
-          selisihRp,
-          sumberPdf,
-          ketPdf
-        };
-      });
+          rekeningApa
+        });
+      }
 
-      // Update Statistik
       document.getElementById('statsSection').style.display = 'grid';
-      document.getElementById('statTotal').textContent = finalExcelRows.length;
+      document.getElementById('statTotal').textContent = finalPreviewRows.length;
       document.getElementById('statExact').textContent = countExact;
       document.getElementById('statRound').textContent = countRound;
       document.getElementById('statNone').textContent = countNone;
 
       document.getElementById('resultCard').style.display = 'block';
       btnExport.disabled = false;
-      statusLog.textContent = `Selesai! Dari ${finalExcelRows.length} baris sheet "${sheetSelect.value}", ditemukan ${countExact + countRound} baris sesuai dengan PDF (${countExact} exact, ${countRound} pembulatan <= Rp ${formatRupiah(tolerance)}).`;
+      statusLog.textContent = `Selesai! Dari ${finalPreviewRows.length} baris sheet "${sheetSelect.value}", ditemukan ${countExact + countRound} sesuai (${countExact} exact, ${countRound} pembulatan <= Rp ${formatRupiah(tolerance)}).`;
 
       renderTable();
     });
 
-    // 4. Render Tabel Dinamis sesuai Kolom Asli Excel + Kolom Baru
+    // 4. Render Preview Tabel
     document.getElementById('filterStatus').addEventListener('change', renderTable);
     document.getElementById('searchInput').addEventListener('input', renderTable);
+
+    function formatCellDisplay(val) {
+      if (val instanceof Date && !isNaN(val)) {
+        return val.toLocaleDateString('id-ID');
+      }
+      return String(val ?? '');
+    }
 
     function renderTable() {
       const statusFilter = document.getElementById('filterStatus').value;
       const keyword = document.getElementById('searchInput').value.toLowerCase().trim();
+      const nominalColIdx = parseInt(nominalColSelect.value, 10);
       const thead = document.getElementById('resultHead');
       const tbody = document.getElementById('resultBody');
 
-      // Bangun header tabel: No + Semua Kolom Asli Excel + Kolom Tambahan
-      let headHtml = '<tr><th>No</th>';
+      // Header asli Excel + 2 kolom tambahan
+      let headHtml = '<tr>';
       excelHeaders.forEach(h => {
         headHtml += `<th>${escapeHtml(h)}</th>`;
       });
       headHtml += `
         <th class="col-added">Status Sesuai</th>
-        <th class="col-added" style="text-align:right;">Sama dengan PDF</th>
-        <th class="col-added" style="text-align:right;">Selisih (Rp)</th>
-        <th class="col-added">Sumber File & Hal PDF</th>
-        <th class="col-added">Keterangan Baris PDF</th>
+        <th class="col-added">Rekening PDF</th>
       </tr>`;
       thead.innerHTML = headHtml;
 
       tbody.innerHTML = '';
 
-      const filtered = finalExcelRows.filter(item => {
+      const filtered = finalPreviewRows.filter(item => {
         if (statusFilter === 'MATCHED' && item.statusType === 'NONE') return false;
         if (statusFilter === 'EXACT' && item.statusType !== 'EXACT') return false;
         if (statusFilter === 'ROUND' && item.statusType !== 'ROUND') return false;
         if (statusFilter === 'NONE' && item.statusType !== 'NONE') return false;
 
         if (keyword) {
-          const origVals = Object.values(item.originalRow).join(' ');
-          const hay = `${origVals} ${item.statusSesuai} ${item.samaDenganPdf} ${item.sumberPdf} ${item.ketPdf}`.toLowerCase();
+          const origVals = item.cells.map(formatCellDisplay).join(' ');
+          const hay = `${origVals} ${item.statusSesuai} ${item.rekeningApa}`.toLowerCase();
           if (!hay.includes(keyword)) return false;
         }
         return true;
@@ -832,23 +886,19 @@
         if (item.statusType === 'EXACT') pillClass = 'pill-exact';
         if (item.statusType === 'ROUND') pillClass = 'pill-round';
 
-        let rowHtml = `<td>${item.no}</td>`;
-        excelHeaders.forEach(h => {
-          const val = item.originalRow[h];
-          const isNominalCol = (h === nominalColSelect.value);
-          if (isNominalCol && item.excelNominalParsed) {
+        let rowHtml = '';
+        for (let c = 0; c < excelHeaders.length; c++) {
+          const cellVal = item.cells[c];
+          if (c === nominalColIdx && item.excelNominalParsed) {
             rowHtml += `<td class="num-col">${formatRupiah(item.excelNominalParsed)}</td>`;
           } else {
-            rowHtml += `<td>${escapeHtml(String(val ?? ''))}</td>`;
+            rowHtml += `<td>${escapeHtml(formatCellDisplay(cellVal))}</td>`;
           }
-        });
+        }
 
         rowHtml += `
           <td><span class="pill ${pillClass}">${escapeHtml(item.statusSesuai)}</span></td>
-          <td class="num-col">${item.samaDenganPdf !== '' ? formatRupiah(item.samaDenganPdf) : '-'}</td>
-          <td class="num-col">${item.selisihRp !== '' ? formatRupiah(item.selisihRp) : '-'}</td>
-          <td style="white-space:nowrap; font-weight:600; color:#1E3A8A;">${escapeHtml(item.sumberPdf || '-')}</td>
-          <td style="min-width:260px;">${escapeHtml(item.ketPdf || '-')}</td>
+          <td style="font-weight:600; color:#1E3A8A;">${escapeHtml(item.rekeningApa)}</td>
         `;
 
         tr.innerHTML = rowHtml;
@@ -864,42 +914,50 @@
       return div.innerHTML;
     }
 
-    // 5. Export ke Excel (.xlsx): Mempertahankan Seluruh Kolom Asli Sheet Pembayaran + Tambahan Kolom Baru
+    // 5. Export ke Excel: Mempertahankan Seluruh Workbook & Sheet Asli + Menambahkan 2 Kolom Baru di Sheet Terpilih
     btnExport.addEventListener('click', () => {
-      if (finalExcelRows.length === 0) return;
+      if (!originalWorkbook || finalPreviewRows.length === 0) return;
 
-      const exportRows = finalExcelRows.map(item => {
-        // Salin seluruh kolom asli dari sheet pembayaran
-        const rowCopy = { ...item.originalRow };
+      const targetSheetName = sheetSelect.value;
+      // Salin matriks sheet asli agar tidak merusak state jika di-export berkali-kali
+      const updatedMatrix = rawSheetMatrix.map(row => [...row]);
+      const colCount = excelHeaders.length;
 
-        // Tambahkan kolom hasil pencocokan di sebelah kanan
-        rowCopy['Status Sesuai'] = item.statusSesuai;
-        rowCopy['Sama dengan PDF'] = item.samaDenganPdf;
-        rowCopy['Selisih (Rp)'] = item.selisihRp;
-        rowCopy['Sumber File & Hal PDF'] = item.sumberPdf;
-        rowCopy['Keterangan Baris PDF'] = item.ketPdf;
+      // Pastikan panjang array header sesuai jumlah kolom asli
+      while (updatedMatrix[headerRowIndex].length < colCount) {
+        updatedMatrix[headerRowIndex].push('');
+      }
+      // Tambahkan 2 header kolom baru tepat di sebelah kanan kolom terakhir
+      updatedMatrix[headerRowIndex][colCount] = 'Status Sesuai';
+      updatedMatrix[headerRowIndex][colCount + 1] = 'Rekening PDF';
 
-        return rowCopy;
+      // Isi nilai 2 kolom baru pada masing-masing baris yang diproses
+      finalPreviewRows.forEach(item => {
+        const rIdx = item.matrixRowIndex;
+        while (updatedMatrix[rIdx].length < colCount) {
+          updatedMatrix[rIdx].push('');
+        }
+        updatedMatrix[rIdx][colCount] = item.statusSesuai;
+        updatedMatrix[rIdx][colCount + 1] = item.rekeningApa;
       });
 
-      const newWs = XLSX.utils.json_to_sheet(exportRows);
+      // Buat worksheet baru dari matriks yang sudah diperbarui & ganti di workbook asli
+      const newWs = XLSX.utils.aoa_to_sheet(updatedMatrix);
 
-      // Atur lebar kolom otomatis agar rapi saat dibuka di Excel
-      const allKeys = Object.keys(exportRows[0] || {});
-      newWs['!cols'] = allKeys.map(k => {
-        if (k === 'Keterangan Baris PDF') return { wch: 55 };
-        if (k === 'Status Sesuai') return { wch: 34 };
-        if (k === 'Sumber File & Hal PDF') return { wch: 28 };
-        if (k === 'Sama dengan PDF' || k === 'Selisih (Rp)') return { wch: 20 };
-        return { wch: 18 };
-      });
+      // Pertahankan lebar kolom lama jika ada, lalu set lebar 2 kolom baru
+      const oldWs = originalWorkbook.Sheets[targetSheetName];
+      const colsConfig = oldWs['!cols'] ? [...oldWs['!cols']] : [];
+      while (colsConfig.length < colCount) {
+        colsConfig.push({ wch: 16 });
+      }
+      colsConfig[colCount] = { wch: 34 };
+      colsConfig[colCount + 1] = { wch: 36 };
+      newWs['!cols'] = colsConfig;
 
-      const newWb = XLSX.utils.book_new();
-      const outSheetName = (sheetSelect.value || 'pembayaran').slice(0, 31);
-      XLSX.utils.book_append_sheet(newWb, newWs, outSheetName);
+      originalWorkbook.Sheets[targetSheetName] = newWs;
 
-      const timestamp = new Date().toISOString().slice(0, 10);
-      XLSX.writeFile(newWb, `Hasil_Verifikasi_Pembayaran_${timestamp}.xlsx`);
+      const baseName = uploadedExcelFileName.replace(/\.(xlsx|xls)$/i, '');
+      XLSX.writeFile(originalWorkbook, `${baseName}_Hasil_Verifikasi.xlsx`);
     });
   </script>
 </body>
