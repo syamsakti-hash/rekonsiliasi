@@ -67,7 +67,7 @@
     }
 
     .container {
-      max-width: 1480px;
+      max-width: 1520px;
       margin: 24px auto;
       padding: 0 20px 60px;
     }
@@ -270,7 +270,7 @@
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 0.84rem;
+      font-size: 0.83rem;
     }
 
     thead th {
@@ -290,9 +290,9 @@
     }
 
     tbody td {
-      padding: 9px 12px;
+      padding: 8px 12px;
       border-bottom: 1px solid #E2E8F0;
-      vertical-align: top;
+      vertical-align: middle;
       white-space: nowrap;
     }
 
@@ -360,10 +360,10 @@
     <!-- Upload Section -->
     <div class="grid-upload">
       <div class="card">
-        <h2>1. Upload Data Excel Utama (Sheet: pembayaran)</h2>
+        <h2>1. Upload Data Excel Utama (Sheet: Pembayaran)</h2>
         <label class="file-drop" for="excelInput">
           <div>Klik untuk memilih file <strong>Excel (.xlsx / .xls)</strong></div>
-          <div style="font-size: 0.8rem; color: #64748B; margin-top: 4px;">Struktur & seluruh sheet asli dipertahankan, ditambah 2 kolom hasil</div>
+          <div style="font-size: 0.8rem; color: #64748B; margin-top: 4px;">Mendukung header bertingkat, baris subtotal, serta mempertahankan rumus & sheet lain</div>
           <input type="file" id="excelInput" accept=".xlsx,.xls" />
           <div class="file-info" id="excelFileName">Belum ada file Excel dipilih</div>
         </label>
@@ -390,8 +390,8 @@
         </select>
       </div>
 
-      <div class="control-group">
-        <label for="nominalColSelect">Kolom Nominal di Sheet Pembayaran</label>
+      <div class="control-group" style="min-width: 240px;">
+        <label for="nominalColSelect">Acuan Kolom Nominal Excel</label>
         <select id="nominalColSelect" disabled>
           <option value="">-- Otomatis Deteksi --</option>
         </select>
@@ -405,7 +405,7 @@
       <div class="control-group" style="min-width: 210px;">
         <label for="matchMode">Mode Pencocokan PDF</label>
         <select id="matchMode">
-          <option value="one_to_one">1-ke-1 (1 Transaksi PDF = 1 Baris Excel)</option>
+          <option value="one_to_one">1-ke-1 (1 Transaksi PDF = 1 Faktur)</option>
           <option value="many">Boleh Berulang (Cek Semua PDF)</option>
         </select>
       </div>
@@ -419,12 +419,12 @@
       </button>
     </div>
 
-    <div class="status-msg" id="statusLog">Silakan upload file Excel (sheet pembayaran) dan file PDF rekening koran.</div>
+    <div class="status-msg" id="statusLog">Silakan upload file Excel (sheet Pembayaran) dan file PDF rekening koran.</div>
 
     <!-- Summary Stats -->
     <div class="stats-grid" id="statsSection" style="display: none; margin-top: 16px;">
       <div class="stat-box">
-        <div class="stat-label">Total Baris Sheet Pembayaran</div>
+        <div class="stat-label">Total Baris Faktur (Sheet Pembayaran)</div>
         <div class="stat-value" id="statTotal">0</div>
       </div>
       <div class="stat-box exact">
@@ -444,16 +444,16 @@
     <!-- Results Table -->
     <div class="card" id="resultCard" style="display: none;">
       <div class="table-header-tools">
-        <h2 style="margin:0;">Hasil Pencocokan Sheet Pembayaran</h2>
+        <h2 style="margin:0;">Hasil Pencocokan Baris Faktur Sheet Pembayaran</h2>
         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
           <select id="filterStatus">
-            <option value="ALL">Semua Baris Excel</option>
+            <option value="ALL">Semua Baris Faktur</option>
             <option value="MATCHED">Hanya yang Sesuai</option>
             <option value="EXACT">Hanya Exact (Selisih 0)</option>
             <option value="ROUND">Hanya Pembulatan (1 - 2.000)</option>
             <option value="NONE">Hanya Tidak Sesuai</option>
           </select>
-          <input type="text" id="searchInput" placeholder="Cari data di tabel..." />
+          <input type="text" id="searchInput" placeholder="Cari faktur / customer / nominal..." />
         </div>
       </div>
 
@@ -482,9 +482,12 @@
     let pdfTransactions = [];
     let uploadedExcelFileName = 'Hasil_Verifikasi.xlsx';
     let originalWorkbook = null;
-    let rawSheetMatrix = []; // Array of arrays (baris 0 = header asli Excel)
+    let rawSheetMatrix = [];
     let headerRowIndex = 0;
+    let dataStartRowIndex = 1;
     let excelHeaders = [];
+    let activeColumnCount = 13;
+    let validInvoiceRows = [];
     let finalPreviewRows = [];
 
     const pdfInput = document.getElementById('pdfInput');
@@ -524,14 +527,13 @@
       return new Intl.NumberFormat('id-ID').format(num);
     }
 
-    // Deteksi informasi rekening dari teks PDF (Bank + No Rekening + Nama File)
+    // Deteksi Bank + Nomor Rekening dari teks PDF
     function detectAccountLabel(allPageTexts, fileName) {
-      const combinedTopText = allPageTexts.slice(0, 35).join(' ');
+      const combinedTopText = allPageTexts.slice(0, 45).join(' ');
 
-      // Deteksi nama bank
       let bankName = '';
-      if (/\bBCA\b|BANK CENTRAL ASIA/i.test(combinedTopText)) bankName = 'BCA';
-      else if (/\bBRI\b|BANK RAKYAT INDONESIA/i.test(combinedTopText)) bankName = 'BRI';
+      if (/\bBRI\b|BANK RAKYAT INDONESIA/i.test(combinedTopText)) bankName = 'BRI';
+      else if (/\bBCA\b|BANK CENTRAL ASIA/i.test(combinedTopText)) bankName = 'BCA';
       else if (/\bMANDIRI\b/i.test(combinedTopText)) bankName = 'Mandiri';
       else if (/\bBNI\b|BANK NEGARA INDONESIA/i.test(combinedTopText)) bankName = 'BNI';
       else if (/\bBSI\b|BANK SYARIAH INDONESIA/i.test(combinedTopText)) bankName = 'BSI';
@@ -540,34 +542,102 @@
       else if (/\bDANAMON\b/i.test(combinedTopText)) bankName = 'Danamon';
       else if (/\bBTN\b/i.test(combinedTopText)) bankName = 'BTN';
 
-      // Deteksi nomor rekening (10 - 16 digit) di sekitar kata Rekening / Account / No. Rek
       let accNum = '';
-      const rekMatch = combinedTopText.match(/(?:NO\.?\s*REK(?:ENING)?|ACCOUNT\s*(?:NO|NUMBER)?|REKENING)\s*[:\-]?\s*([\d\-]{8,20})/i);
+      const rekMatch = combinedTopText.match(/(?:NO\.?\s*REK(?:ENING)?|ACCOUNT\s*(?:NO|NUMBER)?|REKENING)\s*[:\-]?\s*([\d\-]{8,22})/i);
       if (rekMatch && rekMatch[1]) {
-        accNum = rekMatch[1].replace(/\-/g, '');
+        accNum = rekMatch[1].trim();
       } else {
-        // Fallback cari angka 10-16 digit di bagian atas halaman pertama
-        const digitsMatch = combinedTopText.match(/\b\d{10,16}\b/);
-        if (digitsMatch) {
-          accNum = digitsMatch[0];
+        const dashDigits = combinedTopText.match(/\b\d{4}-\d{2}-\d{6}-\d{2}-\d\b/);
+        if (dashDigits) {
+          accNum = dashDigits[0];
+        } else {
+          const digitsMatch = combinedTopText.match(/\b\d{10,16}\b/);
+          if (digitsMatch) accNum = digitsMatch[0];
         }
       }
 
       const cleanFileName = fileName.replace(/\.pdf$/i, '');
-      if (bankName && accNum) return `${bankName} - ${accNum} (${cleanFileName})`;
+      if (bankName && accNum) return `${bankName} - ${accNum}`;
       if (accNum) return `Rek. ${accNum} (${cleanFileName})`;
       if (bankName) return `${bankName} (${cleanFileName})`;
       return cleanFileName;
     }
 
-    // 1. Handle Upload Excel (Data Utama)
+    // Deteksi baris header sebenarnya (melewati baris judul perusahaan di atas tabel)
+    function detectHeaderRowIndex(matrix) {
+      const headerKeywords = /^(tgl|tanggal|no\s*faktur|faktur|inv|invoice|costumer|customer|nama|npwp|dpp|ppn|total|pph|net|bayar|bank|selisih|nominal|jumlah)$/i;
+      let bestIdx = 0;
+      let bestScore = -1;
+
+      const scanLimit = Math.min(15, matrix.length);
+      for (let r = 0; r < scanLimit; r++) {
+        const row = matrix[r] || [];
+        let score = 0;
+        row.forEach(cell => {
+          const txt = String(cell || '').trim().replace(/\s+/g, ' ');
+          if (headerKeywords.test(txt) || /(tgl|faktur|customer|costumer|dpp|ppn|total|net|bayar|selisih)/i.test(txt)) {
+            score++;
+          }
+        });
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = r;
+        }
+      }
+      return bestScore >= 2 ? bestIdx : 0;
+    }
+
+    // Cek apakah sebuah baris adalah baris faktur valid (bukan baris bulan, subtotal, TOTAL, atau referensi bawah)
+    function isValidTransactionRow(row, colMap) {
+      if (!row || row.every(c => String(c ?? '').trim() === '')) return false;
+
+      const tglVal = row[colMap.tglIdx];
+      const fakturVal = String(row[colMap.fakturIdx] ?? '').trim();
+      const custVal = String(row[colMap.custIdx] ?? '').trim();
+
+      // Cek baris TOTAL / SUBTOTAL
+      const firstCellStr = String(row[0] ?? '').trim();
+      if (/^(total|sub\s*total|jumlah)/i.test(firstCellStr) || /^(total|sub\s*total)/i.test(custVal)) {
+        return false;
+      }
+
+      // Cek baris pemisah bulan seperti "Jan 2026", "Sept 26", "Nov 25", "Des 25"
+      const nonEmptyCells = row.filter(c => String(c ?? '').trim() !== '');
+      if (nonEmptyCells.length === 1 && typeof nonEmptyCells[0] === 'string') {
+        return false;
+      }
+
+      // Baris subtotal bulanan: TGL, NO FAKTUR, dan Customer semuanya kosong
+      const hasTgl = (tglVal instanceof Date && !isNaN(tglVal)) || String(tglVal ?? '').trim() !== '';
+      const hasFaktur = fakturVal !== '';
+      const hasCust = custVal !== '';
+
+      if (!hasTgl && !hasFaktur && !hasCust) {
+        return false; // Baris subtotal (=SUM(...))
+      }
+
+      // Baris referensi vendor di bagian paling bawah file (tidak punya TGL, tidak punya FAKTUR, dan tidak punya nominal)
+      const hasAnyAmount = [colMap.dppIdx, colMap.totalIdx, colMap.netIdx, colMap.bayarIdx].some(idx => {
+        if (idx === -1) return false;
+        const n = parseIndonesianNumber(row[idx]);
+        return n !== null && n > 0;
+      });
+
+      if (!hasTgl && !hasFaktur && !hasAnyAmount) {
+        return false;
+      }
+
+      return true;
+    }
+
+    // 1. Handle Upload Excel
     excelInput.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
 
       uploadedExcelFileName = file.name;
       document.getElementById('excelFileName').textContent = file.name;
-      statusLog.textContent = 'Membaca file Excel...';
+      statusLog.textContent = 'Membaca struktur file Excel...';
 
       try {
         const data = await file.arrayBuffer();
@@ -607,34 +677,93 @@
 
       nominalColSelect.innerHTML = '';
       if (rawSheetMatrix.length > 0) {
-        // Cari baris header (baris pertama yang tidak kosong)
-        headerRowIndex = rawSheetMatrix.findIndex(r => r.some(cell => String(cell).trim() !== ''));
-        if (headerRowIndex === -1) headerRowIndex = 0;
+        headerRowIndex = detectHeaderRowIndex(rawSheetMatrix);
+        const mainHeaderRow = rawSheetMatrix[headerRowIndex] || [];
+        const nextRow = rawSheetMatrix[headerRowIndex + 1] || [];
 
-        excelHeaders = rawSheetMatrix[headerRowIndex].map((h, idx) =>
-          String(h).trim() !== '' ? String(h).trim() : `Kolom_${idx + 1}`
-        );
+        // Cek apakah baris tepat di bawah header utama adalah sub-header (seperti baris 6: Nama | Npwp)
+        const isTwoRowHeader = nextRow.some(c => /^(nama|npwp)$/i.test(String(c ?? '').trim())) &&
+          !nextRow.some(c => c instanceof Date || typeof c === 'number');
+
+        dataStartRowIndex = isTwoRowHeader ? headerRowIndex + 2 : headerRowIndex + 1;
+
+        // Tentukan jumlah kolom aktif dari baris header
+        let lastNonEmptyCol = 0;
+        for (let c = 0; c < mainHeaderRow.length; c++) {
+          if (String(mainHeaderRow[c] ?? '').trim() !== '' || (isTwoRowHeader && String(nextRow[c] ?? '').trim() !== '')) {
+            lastNonEmptyCol = c;
+          }
+        }
+        activeColumnCount = lastNonEmptyCol + 1;
+
+        excelHeaders = [];
+        let lastParentTitle = '';
+        for (let c = 0; c < activeColumnCount; c++) {
+          const topTitle = String(mainHeaderRow[c] ?? '').trim();
+          if (topTitle) lastParentTitle = topTitle;
+
+          if (isTwoRowHeader) {
+            const subTitle = String(nextRow[c] ?? '').trim();
+            if (subTitle) {
+              excelHeaders.push(lastParentTitle ? `${lastParentTitle} (${subTitle})` : subTitle);
+            } else {
+              excelHeaders.push(topTitle || `Kolom_${c + 1}`);
+            }
+          } else {
+            excelHeaders.push(topTitle || `Kolom_${c + 1}`);
+          }
+        }
+
+        // Identifikasi indeks kolom penting
+        const colMap = {
+          tglIdx: excelHeaders.findIndex(h => /^tgl$/i.test(h)),
+          fakturIdx: excelHeaders.findIndex(h => /faktur|inv/i.test(h)),
+          custIdx: excelHeaders.findIndex(h => /costumer|customer|nama/i.test(h)),
+          dppIdx: excelHeaders.findIndex(h => /^dpp$/i.test(h)),
+          totalIdx: excelHeaders.findIndex(h => /^total$/i.test(h)),
+          netIdx: excelHeaders.findIndex(h => /^net$/i.test(h)),
+          bayarIdx: excelHeaders.findIndex(h => /^bayar$/i.test(h))
+        };
+
+        // Kumpulkan hanya baris transaksi faktur yang valid
+        validInvoiceRows = [];
+        for (let r = dataStartRowIndex; r < rawSheetMatrix.length; r++) {
+          if (isValidTransactionRow(rawSheetMatrix[r], colMap)) {
+            validInvoiceRows.push({
+              matrixRowIndex: r,
+              cells: rawSheetMatrix[r]
+            });
+          }
+        }
+
+        // Isi dropdown pilihan acuan nominal
+        if (colMap.netIdx !== -1 && colMap.totalIdx !== -1) {
+          const optBoth = document.createElement('option');
+          optBoth.value = `BOTH:${colMap.netIdx}:${colMap.totalIdx}`;
+          optBoth.textContent = `Otomatis: NET & TOTAL (Rekomendasi)`;
+          nominalColSelect.appendChild(optBoth);
+        }
 
         excelHeaders.forEach((h, idx) => {
           const opt = document.createElement('option');
-          opt.value = idx;
-          opt.textContent = h;
+          opt.value = `SINGLE:${idx}`;
+          opt.textContent = `Kolom: ${h}`;
           nominalColSelect.appendChild(opt);
         });
 
-        // Otomatis deteksi kolom nominal pembayaran
-        let preferredIdx = excelHeaders.findIndex(h =>
-          /(nominal|jumlah|bayar|pembayaran|total|amount|nilai|tagihan|setoran)/i.test(h)
-        );
-        if (preferredIdx === -1) preferredIdx = 0;
+        // Pilih default terbaik
+        if (colMap.netIdx !== -1 && colMap.totalIdx !== -1) {
+          nominalColSelect.value = `BOTH:${colMap.netIdx}:${colMap.totalIdx}`;
+        } else {
+          const fallbackIdx = [colMap.netIdx, colMap.totalIdx, colMap.bayarIdx].find(i => i !== -1) ?? 0;
+          nominalColSelect.value = `SINGLE:${fallbackIdx}`;
+        }
 
-        nominalColSelect.value = preferredIdx;
         nominalColSelect.disabled = false;
-
-        const dataRowCount = Math.max(0, rawSheetMatrix.length - headerRowIndex - 1);
-        statusLog.textContent = `Sheet "${sheetName}" dimuat (${dataRowCount} baris data). Kolom nominal aktif: "${excelHeaders[preferredIdx]}".`;
+        statusLog.textContent = `Sheet "${sheetName}" terbaca: Header di baris ${headerRowIndex + 1}, ditemukan ${validInvoiceRows.length} baris transaksi faktur valid.`;
       } else {
         excelHeaders = [];
+        validInvoiceRows = [];
         nominalColSelect.disabled = true;
         statusLog.textContent = `Sheet "${sheetName}" kosong.`;
       }
@@ -698,15 +827,20 @@
             }
           }
 
-          // Deteksi nama bank & nomor rekening dari isi PDF ini
           const accountLabel = detectAccountLabel(fileLines.map(l => l.text), file.name);
 
           for (const lineObj of fileLines) {
+            // Abaikan baris rekapitulasi saldo di footer/header PDF
+            if (/(opening balance|closing balance|saldo awal|saldo akhir|total debet|total kredit|mutasi debet|mutasi kredit)/i.test(lineObj.text)) {
+              continue;
+            }
+
             const tokens = lineObj.text.split(/\s+/);
             const amounts = [];
 
             for (const tok of tokens) {
               if (/^\d{1,2}[\/\-]\d{1,2}([\/\-]\d{2,4})?$/.test(tok)) continue;
+              if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(tok)) continue;
               if (/^\d{11,}$/.test(tok)) continue;
 
               const parsed = parseIndonesianNumber(tok);
@@ -730,7 +864,7 @@
           }
         }
 
-        statusLog.textContent = `Selesai membaca ${files.length} file PDF (${totalPagesRead} halaman, ${pdfTransactions.length} nominal terdeteksi).`;
+        statusLog.textContent = `Selesai membaca ${files.length} file PDF (${totalPagesRead} halaman, ${pdfTransactions.length} nominal transaksi terdeteksi).`;
         checkReadyState();
       } catch (err) {
         console.error(err);
@@ -739,15 +873,22 @@
     });
 
     function checkReadyState() {
-      const hasExcelData = rawSheetMatrix.length > headerRowIndex + 1;
-      btnProcess.disabled = !(pdfTransactions.length > 0 && hasExcelData);
+      btnProcess.disabled = !(pdfTransactions.length > 0 && validInvoiceRows.length > 0);
     }
 
     // 3. Proses Pencocokan Data
     btnProcess.addEventListener('click', () => {
-      const colIdx = parseInt(nominalColSelect.value, 10);
+      const modeSelection = nominalColSelect.value;
       const tolerance = parseInt(document.getElementById('toleranceInput').value, 10) || 0;
-      const mode = document.getElementById('matchMode').value;
+      const matchMode = document.getElementById('matchMode').value;
+
+      let targetColIndices = [];
+      if (modeSelection.startsWith('BOTH:')) {
+        const parts = modeSelection.split(':');
+        targetColIndices = [parseInt(parts[1], 10), parseInt(parts[2], 10)];
+      } else {
+        targetColIndices = [parseInt(modeSelection.split(':')[1], 10)];
+      }
 
       pdfTransactions.forEach(t => t.used = false);
 
@@ -755,34 +896,44 @@
       let countRound = 0;
       let countNone = 0;
 
-      finalPreviewRows = [];
+      finalPreviewRows = validInvoiceRows.map(item => {
+        const rowCells = item.cells;
 
-      for (let r = headerRowIndex + 1; r < rawSheetMatrix.length; r++) {
-        const rowCells = rawSheetMatrix[r];
-        // Lewati baris yang benar-benar kosong seluruhnya
-        if (!rowCells || rowCells.every(c => String(c).trim() === '')) continue;
-
-        const rawVal = rowCells[colIdx];
-        const excelAmount = parseIndonesianNumber(rawVal);
+        // Kumpulkan kandidat nominal dari kolom Excel yang dipilih (misal NET & TOTAL)
+        const candidateAmounts = [];
+        targetColIndices.forEach(cIdx => {
+          const val = parseIndonesianNumber(rowCells[cIdx]);
+          if (val !== null && val > 0 && !candidateAmounts.some(x => x.amount === val)) {
+            candidateAmounts.push({
+              amount: val,
+              colLabel: excelHeaders[cIdx]
+            });
+          }
+        });
 
         let bestPdfMatch = null;
         let smallestDiff = Infinity;
+        let matchedColLabel = '';
 
-        if (excelAmount !== null && excelAmount > 0) {
+        if (candidateAmounts.length > 0) {
           const orderedPool = [
             ...pdfTransactions.filter(t => !t.isLikelyBalance),
             ...pdfTransactions.filter(t => t.isLikelyBalance)
           ];
 
-          for (const pdfItem of orderedPool) {
-            if (mode === 'one_to_one' && pdfItem.used) continue;
+          for (const cand of candidateAmounts) {
+            for (const pdfItem of orderedPool) {
+              if (matchMode === 'one_to_one' && pdfItem.used) continue;
 
-            const diff = Math.abs(excelAmount - pdfItem.amount);
-            if (diff <= tolerance && diff < smallestDiff) {
-              smallestDiff = diff;
-              bestPdfMatch = pdfItem;
-              if (diff === 0) break;
+              const diff = Math.abs(cand.amount - pdfItem.amount);
+              if (diff <= tolerance && diff < smallestDiff) {
+                smallestDiff = diff;
+                bestPdfMatch = pdfItem;
+                matchedColLabel = cand.colLabel;
+                if (diff === 0) break;
+              }
             }
+            if (bestPdfMatch && smallestDiff === 0) break;
           }
         }
 
@@ -791,7 +942,7 @@
         let rekeningApa = '-';
 
         if (bestPdfMatch) {
-          if (mode === 'one_to_one') {
+          if (matchMode === 'one_to_one') {
             bestPdfMatch.used = true;
           }
 
@@ -799,26 +950,25 @@
 
           if (smallestDiff === 0) {
             statusType = 'EXACT';
-            statusSesuai = 'SESUAI';
+            statusSesuai = `SESUAI (${matchedColLabel})`;
             countExact++;
           } else {
             statusType = 'ROUND';
-            statusSesuai = `SESUAI (Pembulatan Selisih Rp ${formatRupiah(smallestDiff)})`;
+            statusSesuai = `SESUAI (${matchedColLabel} - Pembulatan Rp ${formatRupiah(smallestDiff)})`;
             countRound++;
           }
         } else {
           countNone++;
         }
 
-        finalPreviewRows.push({
-          matrixRowIndex: r,
+        return {
+          matrixRowIndex: item.matrixRowIndex,
           cells: rowCells,
-          excelNominalParsed: excelAmount,
           statusType,
           statusSesuai,
           rekeningApa
-        });
-      }
+        };
+      });
 
       document.getElementById('statsSection').style.display = 'grid';
       document.getElementById('statTotal').textContent = finalPreviewRows.length;
@@ -828,18 +978,21 @@
 
       document.getElementById('resultCard').style.display = 'block';
       btnExport.disabled = false;
-      statusLog.textContent = `Selesai! Dari ${finalPreviewRows.length} baris sheet "${sheetSelect.value}", ditemukan ${countExact + countRound} sesuai (${countExact} exact, ${countRound} pembulatan <= Rp ${formatRupiah(tolerance)}).`;
+      statusLog.textContent = `Selesai! Dari ${finalPreviewRows.length} faktur di sheet "${sheetSelect.value}", ditemukan ${countExact + countRound} faktur sesuai (${countExact} exact, ${countRound} pembulatan <= Rp ${formatRupiah(tolerance)}).`;
 
       renderTable();
     });
 
-    // 4. Render Preview Tabel
+    // 4. Render Tabel Preview
     document.getElementById('filterStatus').addEventListener('change', renderTable);
     document.getElementById('searchInput').addEventListener('input', renderTable);
 
-    function formatCellDisplay(val) {
+    function formatCellDisplay(val, headerLabel) {
       if (val instanceof Date && !isNaN(val)) {
         return val.toLocaleDateString('id-ID');
+      }
+      if (typeof val === 'number' && /(dpp|ppn|total|pph|net|bayar|selisih)/i.test(headerLabel)) {
+        return formatRupiah(Math.round(val));
       }
       return String(val ?? '');
     }
@@ -847,11 +1000,9 @@
     function renderTable() {
       const statusFilter = document.getElementById('filterStatus').value;
       const keyword = document.getElementById('searchInput').value.toLowerCase().trim();
-      const nominalColIdx = parseInt(nominalColSelect.value, 10);
       const thead = document.getElementById('resultHead');
       const tbody = document.getElementById('resultBody');
 
-      // Header asli Excel + 2 kolom tambahan
       let headHtml = '<tr>';
       excelHeaders.forEach(h => {
         headHtml += `<th>${escapeHtml(h)}</th>`;
@@ -871,7 +1022,7 @@
         if (statusFilter === 'NONE' && item.statusType !== 'NONE') return false;
 
         if (keyword) {
-          const origVals = item.cells.map(formatCellDisplay).join(' ');
+          const origVals = item.cells.map((v, idx) => formatCellDisplay(v, excelHeaders[idx] || '')).join(' ');
           const hay = `${origVals} ${item.statusSesuai} ${item.rekeningApa}`.toLowerCase();
           if (!hay.includes(keyword)) return false;
         }
@@ -888,12 +1039,10 @@
 
         let rowHtml = '';
         for (let c = 0; c < excelHeaders.length; c++) {
-          const cellVal = item.cells[c];
-          if (c === nominalColIdx && item.excelNominalParsed) {
-            rowHtml += `<td class="num-col">${formatRupiah(item.excelNominalParsed)}</td>`;
-          } else {
-            rowHtml += `<td>${escapeHtml(formatCellDisplay(cellVal))}</td>`;
-          }
+          const h = excelHeaders[c];
+          const val = item.cells[c];
+          const isNumCol = /(dpp|ppn|total|pph|net|bayar|selisih)/i.test(h);
+          rowHtml += `<td class="${isNumCol ? 'num-col' : ''}">${escapeHtml(formatCellDisplay(val, h))}</td>`;
         }
 
         rowHtml += `
@@ -914,47 +1063,45 @@
       return div.innerHTML;
     }
 
-    // 5. Export ke Excel: Mempertahankan Seluruh Workbook & Sheet Asli + Menambahkan 2 Kolom Baru di Sheet Terpilih
+    // 5. Export ke Excel: Menambahkan 2 Kolom Baru Langsung di Worksheet Asli (Menjaga Semua Rumus, Merged Cells & Sheet Lain)
     btnExport.addEventListener('click', () => {
       if (!originalWorkbook || finalPreviewRows.length === 0) return;
 
       const targetSheetName = sheetSelect.value;
-      // Salin matriks sheet asli agar tidak merusak state jika di-export berkali-kali
-      const updatedMatrix = rawSheetMatrix.map(row => [...row]);
-      const colCount = excelHeaders.length;
+      const ws = originalWorkbook.Sheets[targetSheetName];
+      const newCol1 = activeColumnCount;     // Kolom N (index 13)
+      const newCol2 = activeColumnCount + 1; // Kolom O (index 14)
 
-      // Pastikan panjang array header sesuai jumlah kolom asli
-      while (updatedMatrix[headerRowIndex].length < colCount) {
-        updatedMatrix[headerRowIndex].push('');
-      }
-      // Tambahkan 2 header kolom baru tepat di sebelah kanan kolom terakhir
-      updatedMatrix[headerRowIndex][colCount] = 'Status Sesuai';
-      updatedMatrix[headerRowIndex][colCount + 1] = 'Rekening PDF';
-
-      // Isi nilai 2 kolom baru pada masing-masing baris yang diproses
-      finalPreviewRows.forEach(item => {
-        const rIdx = item.matrixRowIndex;
-        while (updatedMatrix[rIdx].length < colCount) {
-          updatedMatrix[rIdx].push('');
-        }
-        updatedMatrix[rIdx][colCount] = item.statusSesuai;
-        updatedMatrix[rIdx][colCount + 1] = item.rekeningApa;
+      // Tulis header 2 kolom baru pada baris header utama
+      XLSX.utils.sheet_add_aoa(ws, [['Status Sesuai', 'Rekening PDF']], {
+        origin: { r: headerRowIndex, c: newCol1 }
       });
 
-      // Buat worksheet baru dari matriks yang sudah diperbarui & ganti di workbook asli
-      const newWs = XLSX.utils.aoa_to_sheet(updatedMatrix);
-
-      // Pertahankan lebar kolom lama jika ada, lalu set lebar 2 kolom baru
-      const oldWs = originalWorkbook.Sheets[targetSheetName];
-      const colsConfig = oldWs['!cols'] ? [...oldWs['!cols']] : [];
-      while (colsConfig.length < colCount) {
-        colsConfig.push({ wch: 16 });
+      // Jika header menggunakan 2 baris (seperti Baris 5 & 6), gabungkan (merge) sel header kolom baru agar seragam
+      if (dataStartRowIndex > headerRowIndex + 1) {
+        if (!ws['!merges']) ws['!merges'] = [];
+        ws['!merges'].push({ s: { r: headerRowIndex, c: newCol1 }, e: { r: dataStartRowIndex - 1, c: newCol1 } });
+        ws['!merges'].push({ s: { r: headerRowIndex, c: newCol2 }, e: { r: dataStartRowIndex - 1, c: newCol2 } });
       }
-      colsConfig[colCount] = { wch: 34 };
-      colsConfig[colCount + 1] = { wch: 36 };
-      newWs['!cols'] = colsConfig;
 
-      originalWorkbook.Sheets[targetSheetName] = newWs;
+      // Isi hasil pada setiap baris faktur yang diproses tanpa mengubah sel/rumus lain di baris tersebut
+      finalPreviewRows.forEach(item => {
+        XLSX.utils.sheet_add_aoa(ws, [[item.statusSesuai, item.rekeningApa]], {
+          origin: { r: item.matrixRowIndex, c: newCol1 }
+        });
+      });
+
+      // Update range (!ref) worksheet agar mencakup 2 kolom baru
+      const range = XLSX.utils.decode_range(ws['!ref']);
+      if (range.e.c < newCol2) {
+        range.e.c = newCol2;
+        ws['!ref'] = XLSX.utils.encode_range(range);
+      }
+
+      // Set lebar kolom N dan O
+      if (!ws['!cols']) ws['!cols'] = [];
+      ws['!cols'][newCol1] = { wch: 36 };
+      ws['!cols'][newCol2] = { wch: 28 };
 
       const baseName = uploadedExcelFileName.replace(/\.(xlsx|xls)$/i, '');
       XLSX.writeFile(originalWorkbook, `${baseName}_Hasil_Verifikasi.xlsx`);
